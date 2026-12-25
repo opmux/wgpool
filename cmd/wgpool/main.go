@@ -26,11 +26,10 @@ import (
 
 const (
 	defaultDir    = "/etc/wgpool"
-	defaultBind   = "192.168.2.1"
+	defaultBind   = "127.0.0.1"
 	defaultSock   = "/var/run/wgpool.sock"
 	defaultDNS    = "9.9.9.9:53"
 	defaultFwMark = "0x20000"
-	defaultWanDev = "eth1"
 	defaultMode   = pool.ModeSticky
 )
 
@@ -100,7 +99,7 @@ func cmdServe(args []string) error {
 	sock := fs.String("sock", defaultSock, "Control Unix socket path")
 	dnsAddr := fs.String("dns", defaultDNS, "In-tunnel IPv4 DNS server (host:port)")
 	fwmarkStr := fs.String("fwmark", defaultFwMark, "Outer WireGuard fwmark (hex or dec)")
-	wanDev := fs.String("wan-dev", defaultWanDev, "Expected direct WAN egress device")
+	wanDev := fs.String("wan-dev", "", "Expected direct WAN egress device (required)")
 	mode := fs.String("mode", defaultMode, "Selection mode: sticky or round-robin")
 	dialTimeout := fs.Duration("dial-timeout", 8*time.Second, "Per-tunnel TCP dial timeout")
 	dnsTimeout := fs.Duration("dns-timeout", 6*time.Second, "Per-tunnel DNS lookup timeout")
@@ -110,9 +109,16 @@ func cmdServe(args []string) error {
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
+	if *wanDev == "" {
+		return fmt.Errorf("--wan-dev is required")
+	}
 
 	if *mode != pool.ModeSticky && *mode != pool.ModeRoundRobin {
 		return fmt.Errorf("invalid --mode %q (must be %q or %q)", *mode, pool.ModeSticky, pool.ModeRoundRobin)
+	}
+
+	if err := checkConfigDir(*dir); err != nil {
+		return err
 	}
 
 	bindIP := net.ParseIP(*bind).To4()
@@ -172,6 +178,13 @@ func cmdServe(args []string) error {
 	pools, err := loadPools(*dir, bindIP.String(), tunOpts, *mode, *cooldown, *maxRetries)
 	if err != nil {
 		return err
+	}
+	validTotal := 0
+	for _, p := range pools {
+		validTotal += p.ValidCount()
+	}
+	if validTotal == 0 {
+		return fmt.Errorf("no valid .conf files found under %s", *dir)
 	}
 
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
@@ -240,6 +253,49 @@ func cmdServe(args []string) error {
 	return nil
 }
 
+func checkConfigDir(baseDir string) error {
+	entries, err := os.ReadDir(baseDir)
+	if err != nil {
+		return fmt.Errorf("config directory %s: %w", baseDir, err)
+	}
+	portDirs := 0
+	confFiles := 0
+	var emptyPortDirs []string
+	var badPortDirs []string
+	for _, e := range entries {
+		if !e.IsDir() {
+			continue
+		}
+		port, err := strconv.Atoi(e.Name())
+		if err != nil || port < 1 || port > 65535 {
+			badPortDirs = append(badPortDirs, e.Name())
+			continue
+		}
+		portDirs++
+		files, _ := filepath.Glob(filepath.Join(baseDir, e.Name(), "*.conf"))
+		if len(files) == 0 {
+			emptyPortDirs = append(emptyPortDirs, e.Name())
+		}
+		confFiles += len(files)
+	}
+	if portDirs == 0 {
+		if len(badPortDirs) > 0 {
+			return fmt.Errorf("invalid port directory name(s) under %s: %s (directory name must be a port number 1-65535, e.g. %s/2080/*.conf)",
+				baseDir, strings.Join(badPortDirs, ", "), baseDir)
+		}
+		return fmt.Errorf("no port directories found in %s (expected %s/<port>/*.conf)", baseDir, baseDir)
+	}
+	if confFiles == 0 {
+		if len(emptyPortDirs) == 1 {
+			portDir := filepath.Join(baseDir, emptyPortDirs[0])
+			return fmt.Errorf("port directory %s has no .conf files (expected %s/*.conf)", portDir, portDir)
+		}
+		return fmt.Errorf("port directories under %s have no .conf files: %s (expected <port>/*.conf in each)",
+			baseDir, strings.Join(emptyPortDirs, ", "))
+	}
+	return nil
+}
+
 func loadPools(baseDir, bindIP string, tunOpts tunnel.Options, mode string, cooldown time.Duration, maxRetries int) ([]*pool.Pool, error) {
 	entries, err := os.ReadDir(baseDir)
 	if err != nil {
@@ -257,7 +313,7 @@ func loadPools(baseDir, bindIP string, tunOpts tunnel.Options, mode string, cool
 		}
 		port, err := strconv.Atoi(e.Name())
 		if err != nil || port < 1 || port > 65535 {
-			log.Printf("ignoring non-port directory: %s", e.Name())
+			log.Printf("ignoring non-port directory %q: directory name must be a port number 1-65535", e.Name())
 			continue
 		}
 		ports = append(ports, portEntry{port: port, path: filepath.Join(baseDir, e.Name())})

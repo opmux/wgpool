@@ -116,7 +116,7 @@ func handleConn(c net.Conn, getPools func() []*pool.Pool) {
 func Call(sockPath string, req Request) (*Response, error) {
 	c, err := net.DialTimeout("unix", sockPath, 3*time.Second)
 	if err != nil {
-		return nil, fmt.Errorf("cannot connect to %s (is wgpool running?): %w", sockPath, err)
+		return nil, fmt.Errorf("cannot connect to %s (is wgpool serve running? start it with: wgpool serve --wan-dev <iface>): %w", sockPath, err)
 	}
 	defer c.Close()
 	_ = c.SetDeadline(time.Now().Add(5 * time.Second))
