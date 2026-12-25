@@ -34,6 +34,8 @@ const (
 	defaultMode   = pool.ModeSticky
 )
 
+var version = "dev"
+
 func main() {
 	log.SetFlags(log.LstdFlags)
 	if len(os.Args) < 2 {
@@ -42,6 +44,8 @@ func main() {
 	}
 
 	switch os.Args[1] {
+	case "--version":
+		fmt.Printf("wgpool %s\n", version)
 	case "serve":
 		if err := cmdServe(os.Args[2:]); err != nil {
 			log.Fatalf("wgpool serve: %v", err)
@@ -85,6 +89,7 @@ func usage() {
   wgpool rotate <port>          Switch sticky pin to the next healthy config
   wgpool reset  [port]          Clear cooldowns (one port or all)
   wgpool check  [port]          Validate /etc/wgpool configs offline
+  wgpool --version              Show version
 `)
 }
 
